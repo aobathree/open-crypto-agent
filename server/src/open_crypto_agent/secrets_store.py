@@ -16,6 +16,13 @@ Each secret has a **kind**, which says which fields it has:
 This is not strong security. The file is only readable by its owner (mode
 ``0600``), and that is all. It fits an app that runs on your own machine or
 your own private network.
+
+A secret can also be kept in 1Password. Then each of its secret fields
+holds a **secret reference**, like ``op://Trading/Binance/api_key``, and not
+the value. The app never sees the value, and does not give it to agents:
+:meth:`SecretStore.get` refuses. Only bots get the values, as environment
+variables, because the bot runner starts them with ``op run`` (see
+``bot_runner.py``).
 """
 
 import json
@@ -32,6 +39,29 @@ NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 """Short, lowercase names with dashes, like ``binance-main``."""
 
 FILE_MODE = 0o600
+
+REF_PREFIX = "op://"
+REF_PATTERN = re.compile(r"^op://[^/\s]+/[^/]+/\S.*$")
+"""A 1Password secret reference: ``op://<vault>/<item>/[<section>/]<field>``."""
+
+SOURCE_APP = "app"
+"""The app keeps the values, in its secrets file."""
+SOURCE_1PASSWORD = "1password"
+"""1Password keeps the values. The app keeps only the references."""
+
+
+def is_ref(value: str) -> bool:
+    """Return ``True`` if ``value`` is a 1Password secret reference."""
+    return value.startswith(REF_PREFIX)
+
+
+def env_name(secret: str, field: str) -> str:
+    """Return the environment variable a bot gets a field in.
+
+    For example, ``binance-main`` and ``api_key`` give
+    ``BINANCE_MAIN_API_KEY``.
+    """
+    return f"{secret}_{field}".upper().replace("-", "_")
 
 
 @dataclass(frozen=True)
@@ -90,9 +120,24 @@ class NoSecretError(SecretError):
         super().__init__(f"no secret named {name!r}")
 
 
+class InOnePasswordError(SecretError):
+    """The secret is kept in 1Password, so the app does not give its values."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            f"{name!r} is kept in 1Password. The app does not give its values to "
+            f'agents. Start the bot with "secrets": ["{name}"]: the bot gets the '
+            "values as environment variables, like "
+            f"{env_name(name, 'api_key')}."
+        )
+
+
 @dataclass(frozen=True)
 class SecretInfo:
-    """A secret without its values. ``fields`` are the fields it has."""
+    """A secret without its values. ``fields`` are the fields it has.
+
+    ``source`` is :data:`SOURCE_APP` or :data:`SOURCE_1PASSWORD`.
+    """
 
     name: str
     kind: str
@@ -100,6 +145,7 @@ class SecretInfo:
     note: str
     fields: list[str]
     updated_at: int
+    source: str
 
 
 @dataclass(frozen=True)
@@ -120,6 +166,15 @@ class _Secret:
     values: dict[str, str]
     updated_at: int
 
+    @property
+    def source(self) -> str:
+        """Where the secret fields are kept. Public fields do not count."""
+        kind = KINDS.get(self.kind)
+        public = {f.name for f in kind.fields if not f.secret} if kind else set()
+        if any(is_ref(v) for k, v in self.values.items() if k not in public):
+            return SOURCE_1PASSWORD
+        return SOURCE_APP
+
     def info(self, name: str) -> SecretInfo:
         return SecretInfo(
             name=name,
@@ -128,6 +183,7 @@ class _Secret:
             note=self.note,
             fields=list(self.values),
             updated_at=self.updated_at,
+            source=self.source,
         )
 
 
@@ -154,7 +210,26 @@ def check_values(kind_id: str, values: dict[str, str]) -> dict[str, str]:
     if missing := [f.name for f in kind.fields if f.required and f.name not in cleaned]:
         msg = f"{kind_id} needs {', '.join(missing)}"
         raise SecretError(msg)
+    _check_refs(kind, cleaned)
     return {f.name: cleaned[f.name] for f in kind.fields if f.name in cleaned}
+
+
+def _check_refs(kind: Kind, values: dict[str, str]) -> None:
+    """Check that the secret fields are all references, or none of them.
+
+    A public field, like a wallet address, may be either.
+    """
+    bad = sorted(k for k, v in values.items() if is_ref(v) and not REF_PATTERN.match(v))
+    if bad:
+        msg = (
+            f"{', '.join(bad)} is not a 1Password secret reference. "
+            "Use op://<vault>/<item>/<field>"
+        )
+        raise SecretError(msg)
+    secret = [values[f.name] for f in kind.fields if f.secret and f.name in values]
+    if any(is_ref(v) for v in secret) and not all(is_ref(v) for v in secret):
+        msg = "use 1Password references (op://...) for all secret fields, or for none"
+        raise SecretError(msg)
 
 
 def _parse(item: object) -> _Secret | None:
@@ -227,24 +302,58 @@ class SecretStore:
         return [s.info(name) for name, s in sorted(self._load().items())]
 
     def get(self, name: str) -> SecretValues:
-        """Return a secret with its values."""
+        """Return a secret with its values.
+
+        Raise :class:`InOnePasswordError` for a secret kept in 1Password.
+        """
         secret = self._load().get(name)
         if secret is None:
             raise NoSecretError(name)
+        if secret.source == SOURCE_1PASSWORD:
+            raise InOnePasswordError(name)
         return SecretValues(
             name=name, kind=secret.kind, venue=secret.venue, values=dict(secret.values)
         )
 
+    def check_names(self, names: list[str]) -> None:
+        """Raise :class:`NoSecretError` if a secret in ``names`` does not exist."""
+        secrets = self._load()
+        for name in names:
+            if name not in secrets:
+                raise NoSecretError(name)
+
+    def bot_env(self, names: list[str]) -> dict[str, str]:
+        """Return the environment variables for a bot that uses ``names``.
+
+        Each field of each secret is one variable (see :func:`env_name`).
+        The value is the secret value, or, for a secret kept in 1Password,
+        its reference. ``op run`` turns a reference into the value.
+        """
+        secrets = self._load()
+        env: dict[str, str] = {}
+        for name in names:
+            secret = secrets.get(name)
+            if secret is None:
+                raise NoSecretError(name)
+            env |= {env_name(name, k): v for k, v in secret.values.items()}
+        return env
+
     def hidden_values(self) -> list[str]:
         """Return the values to hide in logs and keep out of Git.
 
-        Public fields, like a wallet address, are not in it.
+        Public fields, like a wallet address, are not in it. Neither are
+        1Password references: the app does not know those values, and
+        ``op run`` hides them in a bot's output.
         """
         result = []
         for secret in self._load().values():
             kind = KINDS.get(secret.kind)
             public = {f.name for f in kind.fields if not f.secret} if kind else set()
-            result += [v for k, v in secret.values.items() if v and k not in public]
+            result += [
+                v
+                for k, v in secret.values.items()
+                if v and k not in public and not is_ref(v)
+            ]
         return result
 
     def set(

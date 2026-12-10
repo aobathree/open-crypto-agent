@@ -276,6 +276,11 @@ export type Secret = {
   /** The fields it has, like `["api_key", "api_secret"]`. */
   fields: string[]
   updated_at: number
+  /**
+   * `app` if the app keeps the values. `1password` if 1Password keeps them
+   * and the app has only `op://` references: then only bots get the values.
+   */
+  source: "app" | "1password"
 }
 
 export function listSecretKinds(): Promise<SecretKind[]> {
@@ -319,6 +324,8 @@ export type Bot = {
   command: string[]
   /** The pitchfork status, like `running`, `stopped`, or `errored`. */
   status: string
+  /** The saved secrets it gets as environment variables, by name. */
+  secrets: string[]
 }
 
 function botPath(name: string, rest = ""): string {

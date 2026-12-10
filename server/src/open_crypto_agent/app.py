@@ -26,6 +26,7 @@ from open_crypto_agent.mcp_tools import (
 )
 from open_crypto_agent.scheduler import Scheduler
 from open_crypto_agent.secrets_store import (
+    InOnePasswordError,
     NoSecretError,
     SecretError,
     SecretStore,
@@ -116,7 +117,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     config: AppConfig = app.state.config
     folder = config.config_dir or config_dir()
     secrets = SecretStore(folder / "secrets.json")
-    bots = Bots(config.workspace, folder / "bots")
+    bots = Bots(config.workspace, folder / "bots", secrets)
     try:
         if ensure_repo(config.workspace):
             log.info("made the workspace a Git repository: %s", config.workspace)
@@ -210,7 +211,12 @@ async def agent_error(_request: Request, error: AgentError) -> JSONResponse:
 
 
 async def secret_error(_request: Request, error: SecretError) -> JSONResponse:
-    status = 404 if isinstance(error, NoSecretError) else 400
+    if isinstance(error, NoSecretError):
+        status = 404
+    elif isinstance(error, InOnePasswordError):
+        status = 409
+    else:
+        status = 400
     return JSONResponse(status_code=status, content={"detail": str(error)})
 
 
