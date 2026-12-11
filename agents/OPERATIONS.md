@@ -90,7 +90,7 @@ It prints `clean` or `found`, never a value:
 python3 - <<'EOF'
 import json,subprocess as sp,urllib.request as r
 g=lambda p:json.load(r.urlopen("http://127.0.0.1:8000/api/secrets"+p))
-v=[x for s in g("") for k,x in g("/"+s["name"]+"/values")["values"].items() if x and k!="address"]
+v=[x for s in g("") if s["readable"] for k,x in g("/"+s["name"]+"/values")["values"].items() if x and k!="address"]
 d=sp.run("git log -p --branches --not --remotes".split(),capture_output=True,text=True).stdout
 print("found" if any(x in d for x in v) else "clean")
 EOF
