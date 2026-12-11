@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import json
 import sys
+import tomllib
 from typing import TYPE_CHECKING
 
 import pytest
 from open_crypto_agent import __main__ as app_main
 from open_crypto_agent import launch
+from open_crypto_agent.settings import PITCHFORK_NAMESPACE, REPO_ROOT, daemon_id
 from open_crypto_agent.workspace import WorkspaceError, resolve_workspace
 from typer.testing import CliRunner
 
@@ -43,9 +46,14 @@ def test_resolve_workspace_rejects_file(tmp_path: Path) -> None:
 
 def test_start_commands_pass_workspace_and_host_to_app(tmp_path: Path) -> None:
     commands = launch.start_commands("pitchfork", tmp_path, host=ALL_HOSTS, dev=False)
-    assert commands[0] == ["pitchfork", "start", "omnigent", "omnigent-host"]
+    assert commands[0] == [
+        "pitchfork",
+        "start",
+        "open-crypto-agent/omnigent",
+        "open-crypto-agent/omnigent-host",
+    ]
     app = commands[1]
-    assert app[:3] == ["pitchfork", "run", "app"]
+    assert app[:3] == ["pitchfork", "run", "open-crypto-agent/app"]
     assert "http://127.0.0.1:8000/openapi.json" in app
     assert app[app.index("--") + 1 :] == [
         sys.executable,
@@ -62,7 +70,11 @@ def test_start_commands_pass_workspace_and_host_to_app(tmp_path: Path) -> None:
 
 def test_dev_starts_vite_too(tmp_path: Path) -> None:
     commands = launch.start_commands("pitchfork", tmp_path, host="127.0.0.1", dev=True)
-    assert commands[0] == ["pitchfork", "start", "omnigent", "omnigent-host", "web"]
+    assert commands[0][2:] == [
+        "open-crypto-agent/omnigent",
+        "open-crypto-agent/omnigent-host",
+        "open-crypto-agent/web",
+    ]
 
 
 @pytest.mark.parametrize(
@@ -81,17 +93,17 @@ def test_ready_url(host: str, url: str) -> None:
 def test_stop_commands_stop_everything_in_order() -> None:
     running = ["omnigent", "omnigent-host", "web", "app"]
     assert launch.stop_commands("pitchfork", running) == [
-        ["pitchfork", "stop", "app"],
-        ["pitchfork", "stop", "web"],
-        ["pitchfork", "stop", "omnigent-host"],
-        ["pitchfork", "stop", "omnigent"],
+        ["pitchfork", "stop", "open-crypto-agent/app"],
+        ["pitchfork", "stop", "open-crypto-agent/web"],
+        ["pitchfork", "stop", "open-crypto-agent/omnigent-host"],
+        ["pitchfork", "stop", "open-crypto-agent/omnigent"],
     ]
 
 
 def test_stop_commands_skip_daemons_that_do_not_run() -> None:
     running = ["omnigent", "omnigent-host", "app"]
     commands = launch.stop_commands("pitchfork", running)
-    assert ["pitchfork", "stop", "web"] not in commands
+    assert ["pitchfork", "stop", "open-crypto-agent/web"] not in commands
     assert len(commands) == 3  # noqa: PLR2004
 
 
@@ -164,3 +176,23 @@ def test_find_vite_url_ignores_old_runs() -> None:
 
 def test_find_vite_url_without_url() -> None:
     assert launch.find_vite_url("VITE v8 ready in 300 ms") is None
+
+
+def test_pitchfork_toml_sets_the_namespace() -> None:
+    """The app's full daemon ids only work with the namespace in the config."""
+    config = tomllib.loads((REPO_ROOT / "pitchfork.toml").read_text())
+    assert config["namespace"] == PITCHFORK_NAMESPACE
+
+
+def test_status_and_stop_ignore_another_checkouts_app(pitchfork: Path) -> None:
+    """A stopped ``app`` of another checkout made ``app`` ambiguous."""
+    state = {
+        "other-checkout/app": {"status": "stopped", "pid": None},
+        daemon_id("app"): {"status": "running", "pid": 4242},
+    }
+    pitchfork.parent.mkdir(parents=True)
+    pitchfork.write_text(json.dumps(state))
+    assert launch.daemon_status("pitchfork", "app") == "running"
+    assert launch.has_process("pitchfork", "app")
+    launch.run(launch.stop_commands("pitchfork", ["app"]))
+    assert launch.daemon_status("pitchfork", "app") == "stopped"

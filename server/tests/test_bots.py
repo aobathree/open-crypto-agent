@@ -50,7 +50,7 @@ def test_start_stop_and_restart(tmp_path: Path, pitchfork: Path) -> None:
     assert info.status == "running"
     assert [b.name for b in bots.all()] == ["carry"]
     wait_until(lambda: bots.logs("carry") == ["started"])
-    pid = pid_of(pitchfork, "bot-carry")
+    pid = pid_of(pitchfork, "open-crypto-agent/bot-carry")
     assert bots.stop("carry").status == "stopped"
     wait_until(lambda: not is_alive(pid))
     assert bots.restart("carry").status == "running"
@@ -109,7 +109,7 @@ def test_bots_through_the_api(
     assert started.json()["status"] == "running"
     # The bot printed a saved secret value. The log hides it.
     wait_until(lambda: client.get("/api/bots/carry/logs").json() == ["using ***"])
-    pid = pid_of(pitchfork, "bot-carry")
+    pid = pid_of(pitchfork, "open-crypto-agent/bot-carry")
 
     stopped = client.post("/api/bots/carry/stop").json()
     assert stopped["status"] == "stopped"

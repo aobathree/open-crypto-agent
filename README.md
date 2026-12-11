@@ -161,6 +161,13 @@ The Omnigent daemons are in `pitchfork.toml`. The app needs the workspace,
 so the task starts it with `pitchfork run`
 (see `server/src/open_crypto_agent/launch.py`).
 
+`pitchfork.toml` sets the pitchfork namespace `open-crypto-agent`, so the
+daemons are `open-crypto-agent/app` and so on, whatever the folder is
+called. Every checkout of this repository (a second clone, or a
+`git worktree`) uses the same names. Run one at a time: stop one with
+`mise run stop` before you start another. Then `mise run stop` in any
+checkout stops the one that runs.
+
 If you already started Omnigent with `omnigent start`, run
 `uv run omnigent stop` first. Otherwise port 6767 is already in use.
 

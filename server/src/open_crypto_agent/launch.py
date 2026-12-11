@@ -7,6 +7,9 @@ module. It works the same on Windows, macOS, and Linux.
 Omnigent server, the Omnigent host, and the Vite dev server (``web``, only
 for ``dev``). The app needs the workspace, so this module starts it as a
 separate pitchfork daemon with the folder on its command line.
+
+The daemon names here are short, like ``app``. The commands give pitchfork
+the full ids, like ``open-crypto-agent/app`` (see ``daemon_id``).
 """
 
 import json
@@ -19,7 +22,12 @@ from typing import TYPE_CHECKING, Annotated
 
 import typer
 
-from open_crypto_agent.settings import DEFAULT_HOST, DEFAULT_PORT, REPO_ROOT
+from open_crypto_agent.settings import (
+    DEFAULT_HOST,
+    DEFAULT_PORT,
+    REPO_ROOT,
+    daemon_id,
+)
 from open_crypto_agent.workspace import WorkspaceError, resolve_workspace
 
 if TYPE_CHECKING:
@@ -71,11 +79,11 @@ def start_commands(
     ]
     daemons = [*OMNIGENT_DAEMONS, WEB_DAEMON] if dev else OMNIGENT_DAEMONS
     return [
-        [pitchfork_bin, "start", *daemons],
+        [pitchfork_bin, "start", *map(daemon_id, daemons)],
         [
             pitchfork_bin,
             "run",
-            APP_DAEMON,
+            daemon_id(APP_DAEMON),
             "--force",
             "--http",
             ready_url(host),
@@ -91,7 +99,9 @@ ALL_DAEMONS = [APP_DAEMON, WEB_DAEMON, *reversed(OMNIGENT_DAEMONS)]
 def stop_commands(pitchfork_bin: str, running: list[str]) -> list[list[str]]:
     """Return the pitchfork commands that stop the ``running`` daemons."""
     return [
-        [pitchfork_bin, "stop", daemon] for daemon in ALL_DAEMONS if daemon in running
+        [pitchfork_bin, "stop", daemon_id(daemon)]
+        for daemon in ALL_DAEMONS
+        if daemon in running
     ]
 
 
@@ -116,7 +126,7 @@ def started_daemons(*, dev: bool) -> list[str]:
 def daemon_info(pitchfork_bin: str, daemon: str) -> dict[str, object]:
     """Return ``pitchfork status --json`` for ``daemon``, or ``{}``."""
     result = subprocess.run(  # noqa: S603
-        [pitchfork_bin, "status", "--json", daemon],
+        [pitchfork_bin, "status", "--json", daemon_id(daemon)],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
@@ -149,13 +159,13 @@ def check_running(pitchfork_bin: str, daemons: list[str]) -> None:
         status = daemon_status(pitchfork_bin, daemon)
         if status != "running":
             subprocess.run(  # noqa: S603
-                [pitchfork_bin, "logs", "-n", "20", daemon],
+                [pitchfork_bin, "logs", "-n", "20", daemon_id(daemon)],
                 cwd=REPO_ROOT,
                 check=False,
             )
             msg = (
                 f"daemon {daemon!r} is {status}. See the logs above, or run "
-                f"`pitchfork logs {daemon}`."
+                f"`pitchfork logs {daemon_id(daemon)}`."
             )
             raise LaunchError(msg)
 
@@ -180,7 +190,7 @@ def web_url(pitchfork_bin: str, tries: int = 10) -> str | None:
     """
     for _ in range(tries):
         result = subprocess.run(  # noqa: S603
-            [pitchfork_bin, "logs", "-n", "20", WEB_DAEMON],
+            [pitchfork_bin, "logs", "-n", "20", daemon_id(WEB_DAEMON)],
             cwd=REPO_ROOT,
             capture_output=True,
             text=True,

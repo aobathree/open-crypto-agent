@@ -4,6 +4,13 @@
 #
 # Omnigent listens only on 127.0.0.1, even when the app is open to other
 # machines with `--host`.
+#
+# pitchfork names each daemon `<namespace>/<name>`, like
+# `open-crypto-agent/app`. Without a namespace here, it takes the folder
+# name, so a second checkout (like a git worktree) gets other names, and a
+# short name like `app` then matches both. The app always uses the full
+# names (see `PITCHFORK_NAMESPACE` in server/src/open_crypto_agent/settings.py).
+namespace = "open-crypto-agent"
 
 [daemons.omnigent]
 run = "uv run omnigent server --no-open"

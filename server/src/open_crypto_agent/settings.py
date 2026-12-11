@@ -14,6 +14,22 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8000
 """The port of the app."""
 
+PITCHFORK_NAMESPACE = "open-crypto-agent"
+"""The pitchfork namespace of all daemons, the same as in ``pitchfork.toml``.
+
+It does not depend on the folder name, so every checkout of this
+repository gives its daemons the same names.
+"""
+
+
+def daemon_id(name: str) -> str:
+    """Return the full pitchfork id of a daemon, like ``open-crypto-agent/app``.
+
+    pitchfork finds a short name like ``app`` in all namespaces, and fails
+    when more than one has it. A full id never does.
+    """
+    return f"{PITCHFORK_NAMESPACE}/{name}"
+
 
 def config_dir() -> Path:
     """Return the folder for the app's own files, like the secrets.

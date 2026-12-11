@@ -15,12 +15,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from open_crypto_agent.secrets_store import NAME_PATTERN
-from open_crypto_agent.settings import REPO_ROOT
+from open_crypto_agent.settings import REPO_ROOT, daemon_id
 
 if TYPE_CHECKING:
     from pathlib import Path
 
 DAEMON_PREFIX = "bot-"
+
+
+def bot_daemon(name: str) -> str:
+    """Return the full pitchfork id of a bot, like ``open-crypto-agent/bot-carry``."""
+    return daemon_id(DAEMON_PREFIX + name)
 
 
 class BotError(Exception):
@@ -91,7 +96,7 @@ class Bots:
         )
 
     def _status(self, name: str) -> str:
-        result = self._run("status", "--json", DAEMON_PREFIX + name)
+        result = self._run("status", "--json", bot_daemon(name))
         try:
             info = json.loads(result.stdout)
         except ValueError:
@@ -146,7 +151,7 @@ class Bots:
         self._save(bots)
         result = self._run(
             "run",
-            DAEMON_PREFIX + name,
+            bot_daemon(name),
             "--force",
             "--",
             sys.executable,
@@ -177,13 +182,13 @@ class Bots:
         entry = self._load().get(name)
         if entry is None:
             raise NoBotError(name)
-        self._run("stop", DAEMON_PREFIX + name)
+        self._run("stop", bot_daemon(name))
         return self._info(name, entry)
 
     def delete(self, name: str) -> None:
         """Stop a bot and remove it from the list. Its log stays."""
         self.get(name)
-        self._run("stop", DAEMON_PREFIX + name)
+        self._run("stop", bot_daemon(name))
         bots = self._load()
         bots.pop(name, None)
         self._save(bots)

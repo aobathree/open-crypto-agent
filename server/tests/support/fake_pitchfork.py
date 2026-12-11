@@ -11,11 +11,16 @@ pitchfork 2.38.0 (checked on 2026-12-10):
 - ``run <id> --force -- <cmd>...`` starts the command. Like the real one,
   it waits a moment, and fails with exit code 1 if the command already
   failed.
-- ``status --json <id>`` prints ``{"id": "global/<id>", "namespace":
-  "global", "name": "<id>", "pid": ..., "status": ...}``. The status is
+- ``status --json <id>`` prints ``{"id": "<namespace>/<name>", "namespace":
+  ..., "name": ..., "pid": ..., "status": ...}``. The status is
   ``running``, ``stopped`` (stopped, or exited with 0), or ``errored``
   (exited with another code). An unknown id fails with exit code 1.
 - ``stop <id>`` stops the command and all its children.
+
+An id is a full id like ``open-crypto-agent/app``, or a short name like
+``app``. The state keeps each daemon under the id it was given. Like the
+real one, ``status`` and ``stop`` fail with exit code 1 when a short name
+matches daemons in more than one namespace.
 """
 
 import fcntl
@@ -52,11 +57,32 @@ def _state() -> Generator[dict[str, Any]]:
         path.write_text(json.dumps(state))
 
 
+def _qualified(daemon: str) -> str:
+    return daemon if "/" in daemon else f"global/{daemon}"
+
+
+def _find(state: dict[str, Any], daemon: str) -> str | None:
+    """Return the state key for ``daemon``. Raise ``LookupError`` if ambiguous."""
+    if daemon in state:
+        return daemon
+    if "/" in daemon:
+        return None
+    matches = sorted(k for k in state if k.split("/")[-1] == daemon)
+    if len(matches) > 1:
+        msg = (
+            f"daemon '{daemon}' is ambiguous; matches: {', '.join(matches)}. "
+            "Use a qualified daemon ID (namespace/name)"
+        )
+        raise LookupError(msg)
+    return matches[0] if matches else None
+
+
 def _row(daemon: str, entry: dict[str, Any]) -> dict[str, Any]:
+    namespace, name = _qualified(daemon).split("/", 1)
     return {
-        "id": f"global/{daemon}",
-        "namespace": "global",
-        "name": daemon,
+        "id": f"{namespace}/{name}",
+        "namespace": namespace,
+        "name": name,
         "pid": entry.get("pid"),
         "status": entry["status"],
         "oneshot": False,
@@ -81,9 +107,11 @@ def _supervise(daemon: str, command: list[str]) -> int:
 
 def _stop(daemon: str) -> None:
     with _state() as state:
-        entry = state.get(daemon)
-        if entry is None:
+        key = _find(state, daemon)
+        if key is None:
             return
+        daemon = key
+        entry = state[daemon]
         group = entry.get("group")
         state[daemon] = {"status": "stopped", "pid": None}
     if group:
@@ -97,7 +125,7 @@ def _run(daemon: str, command: list[str]) -> int:
         state[daemon] = {"status": "running", "pid": None}
     # Like pitchfork, keep the daemon output in a log, not in the output of
     # this command (the caller waits for that to close).
-    log = _state_path().with_name(f"{daemon}.log").open("a")
+    log = _state_path().with_name(f"{daemon.replace('/', '--')}.log").open("a")
     supervisor = subprocess.Popen(  # noqa: S603 - This file, for a test bot.
         [sys.executable, __file__, "_supervise", daemon, "--", *command],
         start_new_session=True,
@@ -114,31 +142,40 @@ def _run(daemon: str, command: list[str]) -> int:
     if entry["status"] == "errored":
         code = entry.get("code")
         print(  # noqa: T201
-            f"pitchfork: [global/{daemon}] failed (exit code {code})",
+            f"pitchfork: [{_qualified(daemon)}] failed (exit code {code})",
             file=sys.stderr,
         )
         return 1
-    print(f"pitchfork: [global/{daemon}] started")  # noqa: T201
+    print(f"pitchfork: [{_qualified(daemon)}] started")  # noqa: T201
+    return 0
+
+
+def _status(daemon: str) -> int:
+    with _state() as state:
+        key = _find(state, daemon)
+        entry = None if key is None else state[key]
+    if key is None or entry is None:
+        print(f"daemon '{daemon}' not found in configuration", file=sys.stderr)  # noqa: T201
+        return 1
+    print(json.dumps(_row(key, entry), indent=2))  # noqa: T201
     return 0
 
 
 def main(args: list[str]) -> int:
-    match args:
-        case ["run", daemon, "--force", "--", *command]:
-            return _run(daemon, command)
-        case ["_supervise", daemon, "--", *command]:
-            return _supervise(daemon, command)
-        case ["status", "--json", daemon]:
-            with _state() as state:
-                entry = state.get(daemon)
-            if entry is None:
-                print(f"daemon '{daemon}' not found in configuration", file=sys.stderr)  # noqa: T201
-                return 1
-            print(json.dumps(_row(daemon, entry), indent=2))  # noqa: T201
-            return 0
-        case ["stop", daemon]:
-            _stop(daemon)
-            return 0
+    try:
+        match args:
+            case ["run", daemon, "--force", "--", *command]:
+                return _run(daemon, command)
+            case ["_supervise", daemon, "--", *command]:
+                return _supervise(daemon, command)
+            case ["status", "--json", daemon]:
+                return _status(daemon)
+            case ["stop", daemon]:
+                _stop(daemon)
+                return 0
+    except LookupError as error:
+        print(f"Error: {error}", file=sys.stderr)  # noqa: T201
+        return 1
     print(f"fake pitchfork does not know: {args}", file=sys.stderr)  # noqa: T201
     return 2
 
