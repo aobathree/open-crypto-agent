@@ -479,7 +479,9 @@ dummy key. The app drops that key, adds the real one from the secret
 | `ollama-cloud` | `https://ollama.com` | `Authorization: Bearer <api_key>` |
 | `cloudflare-ai-gateway` | `https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway_id>/anthropic` | `cf-aig-authorization: Bearer <api_token>` |
 
-So agents, bots, and the harness never see the key. Cloudflare gets no
+So agents, bots, and the harness never see the key. A bot cannot name an
+LLM gateway key in `"secrets"`, and the key cannot be a 1Password
+reference: the app adds it to each request itself, so it needs the value. Cloudflare gets no
 Anthropic key, so the gateway pays with Unified Billing or uses the
 Anthropic key stored in the gateway (BYOK). Claude Code cannot send the
 `cf-aig-authorization` header by itself, which is one more reason the app

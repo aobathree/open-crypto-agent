@@ -245,3 +245,21 @@ def test_a_provider_the_harness_cannot_use(
     response = client.post("/api/agents", json=body)
     assert response.status_code == HTTPStatus.BAD_REQUEST
     assert error in response.json()["detail"]
+
+
+def test_a_gateway_key_is_not_a_1password_reference(client: TestClient) -> None:
+    refs = {"kind": "ollama-cloud", "values": {"api_key": "op://AI/Ollama/key"}}
+    response = client.put("/api/secrets/ollama", json=refs)
+    assert response.status_code == HTTPStatus.BAD_REQUEST
+    assert "cannot be a 1Password reference" in response.json()["detail"]
+
+
+def test_a_bot_cannot_get_a_gateway_key(client: TestClient, workspace: Path) -> None:
+    client.put("/api/secrets/ollama", json=OLLAMA)
+    (workspace / "strategies" / "carry").mkdir(parents=True)
+    body = {"folder": "strategies/carry", "command": ["true"], "secrets": ["ollama"]}
+    response = client.put("/api/bots/carry", json=body)
+    assert response.status_code == HTTPStatus.CONFLICT
+    assert client.get("/api/bots").json() == []
+    [secret] = client.get("/api/secrets").json()
+    assert (secret["source"], secret["readable"]) == ("app", False)

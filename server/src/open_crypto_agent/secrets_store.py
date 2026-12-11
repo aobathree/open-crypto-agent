@@ -287,8 +287,16 @@ def check_values(kind_id: str, values: dict[str, str]) -> dict[str, str]:
 def _check_refs(kind: Kind, values: dict[str, str]) -> None:
     """Check that the secret fields are all references, or none of them.
 
-    A public field, like a wallet address, may be either.
+    A public field, like a wallet address, may be either. An LLM gateway
+    key may not be a reference: the app adds the key to each model request
+    itself, so it would have to read the value.
     """
+    if kind.app_only and any(is_ref(v) for v in values.values()):
+        msg = (
+            "an LLM gateway key cannot be a 1Password reference: the app adds "
+            "it to each model request, so save the key itself"
+        )
+        raise SecretError(msg)
     bad = sorted(k for k, v in values.items() if is_ref(v) and not REF_PATTERN.match(v))
     if bad:
         msg = (
@@ -403,11 +411,18 @@ class SecretStore:
         )
 
     def check_names(self, names: list[str]) -> None:
-        """Raise :class:`NoSecretError` if a secret in ``names`` does not exist."""
+        """Raise if a bot cannot get a secret in ``names``.
+
+        :class:`NoSecretError` if it does not exist, and
+        :class:`AppOnlySecretError` for an LLM gateway key.
+        """
         secrets = self._load()
         for name in names:
-            if name not in secrets:
+            secret = secrets.get(name)
+            if secret is None:
                 raise NoSecretError(name)
+            if secret.app_only:
+                raise AppOnlySecretError(name)
 
     def bot_env(self, names: list[str]) -> dict[str, str]:
         """Return the environment variables for a bot that uses ``names``.
@@ -422,6 +437,8 @@ class SecretStore:
             secret = secrets.get(name)
             if secret is None:
                 raise NoSecretError(name)
+            if secret.app_only:
+                raise AppOnlySecretError(name)
             env |= {env_name(name, k): v for k, v in secret.values.items()}
         return env
 

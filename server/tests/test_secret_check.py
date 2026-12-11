@@ -65,8 +65,13 @@ def test_the_check_skips_secrets_agents_cannot_read(
 ) -> None:
     binance = {"kind": "exchange", "values": {"api_key": "k3y-1", "api_secret": "s3c"}}
     ollama = {"kind": "ollama-cloud", "values": {"api_key": "ollama-k3y"}}
+    in_1password = {
+        "kind": "exchange",
+        "values": {"api_key": "op://T/B/api_key", "api_secret": "op://T/B/secret"},
+    }
     client.put("/api/secrets/binance", json=binance)
     client.put("/api/secrets/ollama", json=ollama)
+    client.put("/api/secrets/okx", json=in_1password)
     repo = tmp_path / "repo"
     repo.mkdir()
     git(repo, "init", "-q")
