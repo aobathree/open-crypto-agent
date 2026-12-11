@@ -35,6 +35,7 @@ from open_crypto_agent.chat import (
     stream_event_to_chat_event,
 )
 from open_crypto_agent.errors import AgentError, NoAgentError, OmnigentUnavailableError
+from open_crypto_agent.providers import check_provider, family
 from open_crypto_agent.schedules import (
     Schedule,
     check_every,
@@ -54,6 +55,8 @@ ROLES = ("coordinator", "research", "worker")
 
 ROLE_LABEL_KEY = "oca.role"
 HARNESS_LABEL_KEY = "oca.harness"
+PROVIDER_LABEL_KEY = "oca.provider"
+"""The Omnigent provider of an agent. Not there for the harness's own login."""
 
 
 @dataclass(frozen=True)
@@ -64,12 +67,15 @@ class Harness:
     ``unavailable``, as the Omnigent host reports it. ``label`` is the
     name Omnigent gives the harness, if it gives one. ``efforts`` are the
     reasoning efforts the harness takes, weakest first. Empty if it takes none.
+    ``family`` is the API family of the providers it can use, like
+    ``anthropic`` (see ``providers.py``), or ``None`` if it can use none.
     """
 
     id: str
     status: str
     label: str | None = None
     efforts: tuple[str, ...] = ()
+    family: str | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +96,7 @@ class AgentInfo:
     """One agent: an Omnigent session with a role.
 
     ``model`` and ``effort`` are ``None`` for the harness default.
+    ``provider`` is ``None`` when the harness uses its own login.
     """
 
     id: str
@@ -103,6 +110,7 @@ class AgentInfo:
     schedule: Schedule = field(default_factory=Schedule)
     usage: Usage | None = None
     """``None`` in the list. :meth:`Agents.get` fills it in."""
+    provider: str | None = None
 
 
 @dataclass(frozen=True)
@@ -218,6 +226,7 @@ def _agent_info(session: Session | SessionListItem) -> AgentInfo:
         effort=session.reasoning_effort,
         schedule=schedule_from_labels(session.labels),
         usage=usage,
+        provider=session.labels.get(PROVIDER_LABEL_KEY) or None,
     )
 
 
@@ -325,6 +334,7 @@ class Agents:
                 status=harness_status(readiness.get(name)),
                 label=labels.get(name),
                 efforts=harness_efforts(name),
+                family=family(name),
             )
             for name in names
         ]
@@ -342,8 +352,17 @@ class Agents:
             if isinstance(row, dict) and row.get("id") and row.get("label")
         }
 
-    async def models(self, harness: str) -> list[Model]:
-        """List the models the host offers for ``harness``."""
+    async def models(self, harness: str, provider: str | None = None) -> list[Model]:
+        """List the models the host offers for ``harness``.
+
+        With ``provider``, list the models of that Omnigent provider instead
+        (see ``providers.py``), the default first. They have no efforts: the
+        app does not know which ones a gateway takes.
+        """
+        if provider:
+            found = check_provider(provider, harness)
+            ids = found.families[family(harness) or ""]
+            return [Model(id=m, name=m, default=i == 0) for i, m in enumerate(ids)]
         host_id = (await self._host())["host_id"]
         path = f"/v1/hosts/{host_id}/harnesses/{harness}/model-options"
         async with self._calling("list the models"):
@@ -409,12 +428,16 @@ class Agents:
         effort: str | None = None,
         *,
         schedule: Schedule | None = None,
+        provider: str | None = None,
     ) -> AgentInfo:
         """Create an agent of ``role`` on ``harness``, named ``name``.
 
         ``model`` and ``effort`` are ``None`` for the harness default.
         ``schedule`` is ``None`` for the default of the role
-        (see :func:`default_schedule`).
+        (see :func:`default_schedule`). ``provider`` is an Omnigent provider
+        to get the model from (see ``providers.py``), or ``None`` for the
+        harness's own login. With a provider and no model, the agent gets
+        the provider's default model.
         """
         check_role(role)
         schedule = schedule or default_schedule(role)
@@ -425,7 +448,9 @@ class Agents:
             msg = f"unknown harness {harness!r}"
             raise AgentError(msg)
         _check_effort(harness, effort)
-        omnigent_agent_id = await self.install(role, harness)
+        if provider:
+            check_provider(provider, harness)
+        omnigent_agent_id = await self.install(role, harness, provider)
         async with self._calling("create the agent"):
             session = await self._client.sessions.create_from_agent_id(
                 omnigent_agent_id,
@@ -433,6 +458,7 @@ class Agents:
                 labels={
                     ROLE_LABEL_KEY: role,
                     HARNESS_LABEL_KEY: harness,
+                    **({PROVIDER_LABEL_KEY: provider} if provider else {}),
                     **schedule_labels(schedule),
                 },
                 workspace=self._workspace,
@@ -445,8 +471,13 @@ class Agents:
             session = await self._set_model(session.id, model)
         return _agent_info(session)
 
-    async def install(self, role: str, harness: str) -> str:
+    async def install(
+        self, role: str, harness: str, provider: str | None = None
+    ) -> str:
         """Install the Omnigent agent for ``role`` on ``harness``. Return its id.
+
+        ``provider`` is the Omnigent provider, or ``None`` for the harness's
+        own login.
 
         Installing the same files again returns the same id and changes
         nothing.
@@ -461,6 +492,7 @@ class Agents:
             ],
             mcp_url=self._mcp_url if role in MCP_ROLES else None,
             mcp_version=self._mcp_version,
+            provider=provider,
         )
         what = f"install the {role} agent"
         async with self._calling(what):
@@ -483,16 +515,19 @@ class Agents:
         Installing the same files again changes nothing. Returns the names
         of the Omnigent agents, like ``coordinator-claude-native``.
         """
-        pairs = sorted(
+        installed = sorted(
             {
-                (agent.role, agent.harness)
+                (agent.role, agent.harness, agent.provider or "")
                 for agent in await self.list_all()
                 if agent.harness is not None
             }
         )
-        for role, harness in pairs:
-            await self.install(role, harness)
-        return [agent_name(role, harness) for role, harness in pairs]
+        for role, harness, provider in installed:
+            await self.install(role, harness, provider or None)
+        return [
+            agent_name(role, harness, provider or None)
+            for role, harness, provider in installed
+        ]
 
     async def rename(self, agent_id: str, name: str) -> AgentInfo:
         """Rename an agent."""

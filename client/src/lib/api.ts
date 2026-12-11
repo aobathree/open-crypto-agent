@@ -8,6 +8,22 @@ export type Harness = {
   label?: string | null
   /** Reasoning efforts the harness takes, weakest first. Empty if none. */
   efforts: string[]
+  /**
+   * The API family of the providers it can use, like `anthropic`. `null` if
+   * it can use none.
+   */
+  family?: string | null
+}
+
+/**
+ * An Omnigent provider: another place a harness can get its model from,
+ * like Ollama Cloud. They are in `~/.omnigent/config.yaml`.
+ */
+export type Provider = {
+  id: string
+  kind: string
+  /** Each API family it serves, with its models, the default first. */
+  families: Record<string, string[]>
 }
 
 export type Model = {
@@ -43,6 +59,8 @@ export type Agent = {
   schedule: Schedule
   /** Only when you get one agent. `null` in the list. */
   usage?: Usage | null
+  /** The Omnigent provider. `null` when the harness uses its own login. */
+  provider?: string | null
 }
 
 /** How much of the context window the agent uses, and what it cost. */
@@ -105,8 +123,17 @@ export function listHarnesses(): Promise<Harness[]> {
   return request("/api/harnesses")
 }
 
-export function listModels(harness: string): Promise<Model[]> {
-  return request(`/api/harnesses/${encodeURIComponent(harness)}/models`)
+/** The models of a harness, or of an Omnigent provider on that harness. */
+export function listModels(
+  harness: string,
+  provider?: string | null
+): Promise<Model[]> {
+  const query = provider ? `?provider=${encodeURIComponent(provider)}` : ""
+  return request(`/api/harnesses/${encodeURIComponent(harness)}/models${query}`)
+}
+
+export function listProviders(): Promise<Provider[]> {
+  return request("/api/providers")
 }
 
 function agentPath(id: string, rest = ""): string {
@@ -130,6 +157,8 @@ export function createAgent(input: {
   name: string
   /** Leave it out for the default of the role. */
   schedule?: Partial<Schedule>
+  /** An Omnigent provider. Leave it out for the harness's own login. */
+  provider?: string | null
 }): Promise<Agent> {
   return request("/api/agents", {
     method: "POST",
@@ -264,6 +293,8 @@ export type SecretKind = {
   id: string
   label: string
   fields: SecretField[]
+  /** `true` for an LLM gateway key, which only the app uses. */
+  app_only: boolean
 }
 
 /** A saved secret. The app never sends its values to the web client. */
@@ -276,6 +307,8 @@ export type Secret = {
   /** The fields it has, like `["api_key", "api_secret"]`. */
   fields: string[]
   updated_at: number
+  /** `false` for an LLM gateway key: agents and bots cannot read it. */
+  readable: boolean
 }
 
 export function listSecretKinds(): Promise<SecretKind[]> {

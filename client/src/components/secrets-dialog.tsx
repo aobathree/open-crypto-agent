@@ -32,12 +32,18 @@ const FIELD_LABELS: Record<string, string> = {
   passphrase: "Passphrase",
   private_key: "Private key",
   address: "Address",
+  account_id: "Account ID",
+  gateway_id: "Gateway ID",
+  api_token: "API token",
 }
 
 const KIND_NOTES: Record<string, string> = {
   exchange: "Binance, Bybit, Kraken, and most exchanges",
   "exchange-passphrase": "OKX, Bitget, KuCoin",
   wallet: "DEX and DeFi, like Hyperliquid",
+  "ollama-cloud": "For agents on Ollama Cloud models. Only the app uses it",
+  "cloudflare-ai-gateway":
+    "For agents that run through the gateway. Only the app uses it",
 }
 
 /**
@@ -233,6 +239,16 @@ function SecretForm({
     (f) => !f.required || (values[f.name] ?? "").trim() !== ""
   )
 
+  function changeKind(id: string) {
+    setKindId(id)
+    // An LLM gateway has no venue. Name it after its kind.
+    const next = kinds.find((k) => k.id === id)
+    if (next?.app_only && !nameTouched) {
+      setVenue("")
+      setName(id)
+    }
+  }
+
   function changeVenue(next: string) {
     setVenue(next)
     const key = next.trim().toLowerCase()
@@ -286,7 +302,7 @@ function SecretForm({
           <RadioGroup
             aria-labelledby="secret-kind-label"
             value={kind.id}
-            onValueChange={setKindId}
+            onValueChange={changeKind}
             className="flex flex-col gap-1.5"
           >
             {kinds.map((k) => (
@@ -311,7 +327,13 @@ function SecretForm({
             ))}
           </RadioGroup>
         </div>
-        <div className="flex flex-col gap-2">
+        {kind.app_only && (
+          <p className="text-xs text-muted-foreground">
+            The app adds this key to the agents&apos; model requests. Agents and
+            bots cannot read it. See &quot;LLM gateways&quot; in the README.
+          </p>
+        )}
+        <div className={cn("flex flex-col gap-2", kind.app_only && "hidden")}>
           <Label htmlFor="secret-venue">Exchange or chain</Label>
           <Input
             id="secret-venue"

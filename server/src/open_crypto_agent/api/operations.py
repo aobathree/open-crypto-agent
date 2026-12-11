@@ -39,6 +39,8 @@ class SecretOut(BaseModel):
     note: str
     fields: list[str]
     updated_at: int
+    readable: bool
+    """``False`` for an LLM gateway: agents and bots cannot read its values."""
 
 
 class SecretIn(BaseModel):
@@ -65,6 +67,8 @@ class KindOut(BaseModel):
     id: str
     label: str
     fields: list[KindFieldOut]
+    app_only: bool
+    """``True`` for an LLM gateway, which only the app uses."""
 
 
 def _secrets(request: Request) -> SecretStore:
@@ -79,6 +83,7 @@ def list_secret_kinds() -> list[KindOut]:
             id=k.id,
             label=k.label,
             fields=[KindFieldOut(**asdict(f)) for f in k.fields],
+            app_only=k.app_only,
         )
         for k in KINDS.values()
     ]
@@ -109,7 +114,8 @@ def delete_secret(name: str, request: Request) -> None:
 def read_secret(name: str, request: Request) -> SecretValuesOut:
     """Return a secret with its values. Only from this machine.
 
-    Agents and bots call this. The web client never does.
+    Agents and bots call this. The web client never does. An LLM gateway
+    secret returns ``409``: only the app uses it (see ``llm_gateways.py``).
     """
     return SecretValuesOut(**asdict(_secrets(request).get(name)))
 

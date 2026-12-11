@@ -44,17 +44,24 @@ async def test_harnesses_come_from_builtin_agents(
     agents, client = connect(omnigent, agents_dir)
     async with client:
         assert await agents.harnesses() == [
-            Harness(id="claude-native", status="ready", efforts=CLAUDE_EFFORTS),
+            Harness(
+                id="claude-native",
+                status="ready",
+                efforts=CLAUDE_EFFORTS,
+                family="anthropic",
+            ),
             Harness(
                 id="claude-sdk",
                 status="needs-auth",
                 label="Claude SDK",
                 efforts=CLAUDE_EFFORTS,
+                family="anthropic",
             ),
             Harness(
                 id="codex-native",
                 status="unavailable",
                 efforts=harness_efforts("codex-native"),
+                family="openai",
             ),
         ]
 

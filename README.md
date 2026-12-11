@@ -372,10 +372,14 @@ and a kind with its fields:
 | `exchange` | `api_key`, `api_secret` | Binance, Bybit, Kraken, and most exchanges |
 | `exchange-passphrase` | `api_key`, `api_secret`, `passphrase` | OKX, Bitget, KuCoin |
 | `wallet` | `private_key`, and maybe `address` | DEXs and DeFi, like Hyperliquid |
+| `ollama-cloud` | `api_key` | Agents on Ollama Cloud models (see "LLM gateways") |
+| `cloudflare-ai-gateway` | `account_id`, `gateway_id`, `api_token` | Agents that run through Cloudflare AI Gateway (see "LLM gateways") |
 
 Agents and bots read the values with `GET /api/secrets/{name}/values`.
 This route works only from this machine, even when the app listens on
-`0.0.0.0`. No other route returns a value. A wallet `address` is public, so
+`0.0.0.0`. No other route returns a value. The last two kinds are LLM
+gateway keys: only the app uses them, so this route returns `409` for them,
+and the secret list shows them with `"readable": false`. A wallet `address` is public, so
 the app does not hide it in logs or Git.
 
 A **bot** is a program that keeps running, like a trading bot. The app runs
@@ -401,6 +405,78 @@ to the `origin` remote. Before they push, they run a short check that reads
 the saved secrets from the API and looks for their values in the commits
 to push. It prints only `clean` or `found`, so the values do not reach the
 model.
+
+### LLM gateways: Ollama Cloud and Cloudflare AI Gateway
+
+By default, a harness uses its own login, like Claude Code with a Claude
+account. An agent can get its model from somewhere else instead: Ollama
+Cloud, or any model behind Cloudflare AI Gateway. Both take the Anthropic
+Messages API, so Claude harnesses (`claude-native`, `claude-sdk`) can use
+them.
+
+The app keeps the key and passes the requests on. The harness sends its
+model requests to `http://127.0.0.1:<port>/api/llm/<secret>/v1/...`, with a
+dummy key. The app drops that key, adds the real one from the secret
+`<secret>`, and streams the answer back:
+
+| Kind | Sent to | Key header |
+| --- | --- | --- |
+| `ollama-cloud` | `https://ollama.com` | `Authorization: Bearer <api_key>` |
+| `cloudflare-ai-gateway` | `https://gateway.ai.cloudflare.com/v1/<account_id>/<gateway_id>/anthropic` | `cf-aig-authorization: Bearer <api_token>` |
+
+So agents, bots, and the harness never see the key. Cloudflare gets no
+Anthropic key, so the gateway pays with Unified Billing or uses the
+Anthropic key stored in the gateway (BYOK). Claude Code cannot send the
+`cf-aig-authorization` header by itself, which is one more reason the app
+passes the requests on. `/api/llm/...` works only from this machine, and
+only for paths that start with `v1/`.
+
+To set one up:
+
+1. Save the key in **Secrets**, as the kind `ollama-cloud` or
+   `cloudflare-ai-gateway`. Its name, like `ollama-cloud`, is the
+   `<secret>` above.
+2. Add an Omnigent provider for it to `~/.omnigent/config.yaml`. `api_key`
+   is the dummy key, not the real one. `models` lists the models the web
+   client offers, `default` first. Use the model names of the service:
+   Ollama Cloud's names (from `https://ollama.com/api/tags`, like
+   `glm-5.3-flash`), or Anthropic's names for Cloudflare.
+
+   ```yaml
+   providers:
+     ollama-cloud:
+       kind: gateway
+       anthropic:
+         base_url: http://127.0.0.1:8000/api/llm/ollama-cloud
+         api_key: oca-local
+         models:
+           default: glm-5.3-flash
+           opus: kimi-k3.1-pro
+     cloudflare:
+       kind: gateway
+       anthropic:
+         base_url: http://127.0.0.1:8000/api/llm/cloudflare-ai-gateway
+         api_key: oca-local
+         models:
+           default: claude-sonnet-5-5
+   ```
+
+   Do not add `default: true` to a provider: then every Claude agent would
+   use it, also the ones made without it.
+3. In **New agent**, pick a Claude harness, then the provider. The
+   **Provider** field shows only when a provider serves the harness's API
+   family. The model list then shows the provider's models.
+
+An agent keeps its provider. The app installs it as its own Omnigent agent,
+like `worker-claude-native-ollama-cloud`, with
+`executor.auth: {type: provider, name: ollama-cloud}`, and labels the
+session `oca.provider`. You can change the model later, but only to
+another model of the provider. The app offers no reasoning effort for a
+provider's models, because it does not know which ones a gateway takes.
+
+Ollama Cloud's Anthropic API has limits: no prompt caching, no
+`tool_choice`, and no PDFs. Pick a model that can call tools, because
+agents need tools.
 
 ### MCP tools for agents
 
@@ -448,10 +524,11 @@ does not show the `[Onboarding]` message.
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| `GET` | `/api/harnesses` | Harnesses you can pick, with their status on the host |
-| `GET` | `/api/harnesses/{harness}/models` | Models for a harness. Empty if the harness cannot list them |
+| `GET` | `/api/harnesses` | Harnesses you can pick, with their status on the host and the API `family` of the providers they can use |
+| `GET` | `/api/harnesses/{harness}/models` | Models for a harness. Empty if the harness cannot list them. `?provider=<name>` lists the models of an Omnigent provider |
+| `GET` | `/api/providers` | The Omnigent providers in `~/.omnigent/config.yaml`: `[{"id": "ollama-cloud", "kind": "gateway", "families": {"anthropic": ["glm-5.3-flash"]}}]` (see "LLM gateways") |
 | `GET` | `/api/agents` | All agents, newest first. `?role=worker` keeps one role. `model` is always `null` here |
-| `POST` | `/api/agents` | Create one: `{"role": "...", "harness": "...", "name": "...", "model": "...", "effort": "...", "schedule": {"enabled": true, "every_minutes": 30}}`. `model`, `effort`, `schedule` (and each of its fields), and `language` are optional. Without them, the agent gets the default of its role. `language` is the person's language, like `"ja"` (see "Onboarding") |
+| `POST` | `/api/agents` | Create one: `{"role": "...", "harness": "...", "name": "...", "model": "...", "effort": "...", "schedule": {"enabled": true, "every_minutes": 30}}`. `model`, `effort`, `schedule` (and each of its fields), `provider`, and `language` are optional. Without them, the agent gets the default of its role. `language` is the person's language, like `"ja"` (see "Onboarding"). `provider` is an Omnigent provider (see "LLM gateways") |
 | `GET` | `/api/agents/{id}` | One agent, with its model |
 | `PATCH` | `/api/agents/{id}` | Rename, or change the model, the effort, or the schedule: send any of `{"name": "...", "model": "...", "effort": "...", "schedule": {"enabled": false, "every_minutes": 60}}`. `null` for `model` or `effort` uses the harness default. Send only the schedule fields that change |
 | `DELETE` | `/api/agents/{id}` | Delete it and its chat for good. Returns `204` |
@@ -464,6 +541,7 @@ does not show the `[Onboarding]` message.
 | `PUT` | `/api/secrets/{name}` | Save a secret: `{"kind": "exchange", "venue": "binance", "note": "...", "values": {"api_key": "...", "api_secret": "..."}}`. The name is lowercase letters, digits, and dashes |
 | `DELETE` | `/api/secrets/{name}` | Delete a secret. Returns `204` |
 | `GET` | `/api/secrets/{name}/values` | `{"name": "...", "kind": "...", "venue": "...", "values": {...}}`. Only from this machine, else `403` |
+| `GET`, `POST` | `/api/llm/{secret}/v1/...` | Pass a model request on to an LLM gateway, with its key. Only from this machine (see "LLM gateways") |
 | `GET` | `/api/bots` | The bots and their status |
 | `PUT` | `/api/bots/{name}` | Start or restart a bot: `{"folder": "strategies/x", "command": ["uv", "run", "bot.py"]}`. Only from this machine |
 | `POST` | `/api/bots/{name}/start` | Start a bot again with its saved folder and command |

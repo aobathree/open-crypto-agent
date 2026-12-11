@@ -49,15 +49,16 @@ MCP_SERVER_KEY = "open_crypto_agent"
 """The name of the app's MCP server in an agent's ``config.yaml``."""
 
 
-def agent_name(role: str, harness: str) -> str:
+def agent_name(role: str, harness: str, provider: str | None = None) -> str:
     """Return the Omnigent agent name for ``role`` on ``harness``.
 
     Omnigent keeps one harness per agent, and a session follows the latest
-    version of its agent. So each role needs its own agent on each harness.
-    Otherwise, installing the agent for a new harness would move old
-    sessions to it.
+    version of its agent. So each role needs its own agent on each harness,
+    and on each provider (see ``providers.py``). Otherwise, installing the
+    agent for a new harness would move old sessions to it.
     """
-    return f"{role}-{harness}"
+    name = f"{role}-{harness}"
+    return f"{name}-{provider}" if provider else name
 
 
 def bundle_agent(  # noqa: PLR0913 - keyword-only settings.
@@ -68,13 +69,16 @@ def bundle_agent(  # noqa: PLR0913 - keyword-only settings.
     rules: Sequence[Path] = (),
     mcp_url: str | None = None,
     mcp_version: str | None = None,
+    provider: str | None = None,
 ) -> bytes:
     """Pack the agent directory of ``role`` into a gzipped tarball.
 
     ``config.yaml`` must be named ``role`` and must not have an
     ``executor`` block. This renames the agent with :func:`agent_name` and
     adds an ``executor`` block with the harness, and an ``os_env`` block
-    that turns off the sandbox (see :data:`NO_SANDBOX`).
+    that turns off the sandbox (see :data:`NO_SANDBOX`). With ``provider``,
+    the ``executor`` block also has ``auth``, so the harness gets its model
+    from that Omnigent provider (see ``providers.py``).
 
     The text of each file in ``rules`` that exists goes at the end of
     ``AGENTS.md``, in order, so every role follows the same rules (the
@@ -99,14 +103,15 @@ def bundle_agent(  # noqa: PLR0913 - keyword-only settings.
         msg = f"{config_path} must have `name: {role}`"
         raise AgentError(msg)
     config = "\n".join(
-        f"name: {agent_name(role, harness)}" if line == f"name: {role}" else line
+        f"name: {agent_name(role, harness, provider)}"
+        if line == f"name: {role}"
+        else line
         for line in lines
     )
-    config = (
-        config.rstrip("\n")
-        + f"\n\nexecutor:\n  type: omnigent\n  config:\n    harness: {harness}\n"
-        + NO_SANDBOX
-    )
+    executor = f"executor:\n  type: omnigent\n  config:\n    harness: {harness}\n"
+    if provider:
+        executor += f"  auth:\n    type: provider\n    name: {provider}\n"
+    config = config.rstrip("\n") + "\n\n" + executor + NO_SANDBOX
     if mcp_url:
         url = f"{mcp_url}?v={mcp_version}" if mcp_version else mcp_url
         config += f"\ntools:\n  {MCP_SERVER_KEY}:\n    type: mcp\n    url: {url}\n"

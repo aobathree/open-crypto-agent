@@ -49,7 +49,13 @@ def test_secrets(client: TestClient) -> None:
 
 def test_secret_kinds(client: TestClient) -> None:
     kinds = client.get("/api/secret-kinds").json()
-    assert [k["id"] for k in kinds] == ["exchange", "exchange-passphrase", "wallet"]
+    assert [(k["id"], k["app_only"]) for k in kinds] == [
+        ("exchange", False),
+        ("exchange-passphrase", False),
+        ("wallet", False),
+        ("ollama-cloud", True),
+        ("cloudflare-ai-gateway", True),
+    ]
     wallet = kinds[2]["fields"]
     assert wallet[1] == {"name": "address", "required": False, "secret": False}
 

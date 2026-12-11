@@ -28,9 +28,11 @@ import {
   createAgent,
   listHarnesses,
   listModels,
+  listProviders,
   type Agent,
   type Harness,
   type Model,
+  type Provider,
   type Role,
   type Schedule,
 } from "@/lib/api"
@@ -47,6 +49,8 @@ import { defaultSchedule } from "@/lib/schedules"
 import { cn } from "@/lib/utils"
 
 const DEFAULT_MODEL = "__default__"
+/** The Select value for "the harness's own login", with no provider. */
+const OWN_LOGIN = "__own__"
 
 /**
  * A name like "Claude Code worker", with a number when the name is taken,
@@ -85,6 +89,8 @@ export function CreateAgentDialog({
   const [role, setRole] = React.useState<Role>(initialRole)
   const [harnesses, setHarnesses] = React.useState<Harness[] | null>(null)
   const [harness, setHarness] = React.useState<string>("")
+  const [providers, setProviders] = React.useState<Provider[]>([])
+  const [provider, setProvider] = React.useState<string>(OWN_LOGIN)
   const [models, setModels] = React.useState<Model[]>([])
   const [model, setModel] = React.useState<string>(DEFAULT_MODEL)
   const [effort, setEffort] = React.useState<string>(DEFAULT_EFFORT)
@@ -119,15 +125,26 @@ export function CreateAgentDialog({
         setHarness((current) => current || first?.id || "")
       })
       .catch((e: Error) => active && setError(e.message))
+    // Most people have no provider. Then the dialog does not show the field.
+    listProviders()
+      .then((list) => active && setProviders(list))
+      .catch(() => active && setProviders([]))
     return () => {
       active = false
     }
   }, [open, initialRole])
 
+  const selected = harnesses?.find((h) => h.id === harness)
+  // The providers that serve the API family of the harness.
+  const usable = providers.filter(
+    (p) => selected?.family && p.families[selected.family]
+  )
+  const chosen = usable.some((p) => p.id === provider) ? provider : OWN_LOGIN
+
   React.useEffect(() => {
     if (!harness) return
     let active = true
-    listModels(harness)
+    listModels(harness, chosen === OWN_LOGIN ? null : chosen)
       .then((list) => {
         if (!active) return
         setModels(list)
@@ -138,9 +155,8 @@ export function CreateAgentDialog({
     return () => {
       active = false
     }
-  }, [harness])
+  }, [harness, chosen])
 
-  const selected = harnesses?.find((h) => h.id === harness)
   const name = typedName ?? defaultName(selected, role, takenNames)
   const schedule = pickedSchedule ?? defaultSchedule(role)
   const efforts = effortOptions(
@@ -173,6 +189,7 @@ export function CreateAgentDialog({
           effort: effort === DEFAULT_EFFORT ? null : effort,
           name: name.trim(),
           schedule,
+          provider: chosen === OWN_LOGIN ? null : chosen,
         })
       )
       onOpenChange(false)
@@ -197,7 +214,7 @@ export function CreateAgentDialog({
             <DialogDescription>
               Pick what the agent does and the harness it runs on. You can
               change the model, the reasoning effort, the scheduled runs, and
-              the name later, but not the role or the harness.
+              the name later, but not the role, the harness, or the provider.
             </DialogDescription>
           </DialogHeader>
           <div className="-mx-4 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-0.5">
@@ -235,6 +252,36 @@ export function CreateAgentDialog({
               showMore={showMore}
               onShowMoreChange={setShowMore}
             />
+            {usable.length > 0 && (
+              <div className="flex flex-col gap-2">
+                <Label htmlFor="provider">Provider</Label>
+                <Select value={chosen} onValueChange={setProvider}>
+                  <SelectTrigger
+                    id="provider"
+                    className="w-full"
+                    aria-describedby="provider-note"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={OWN_LOGIN}>
+                      The harness&apos;s own login
+                    </SelectItem>
+                    {usable.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.id}
+                        <span className="text-muted-foreground">{p.kind}</span>
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                <p id="provider-note" className="text-xs text-muted-foreground">
+                  Where the harness gets its model, like Ollama Cloud. The
+                  providers come from{" "}
+                  <code className="font-mono">~/.omnigent/config.yaml</code>.
+                </p>
+              </div>
+            )}
             <div className="flex flex-col gap-2">
               <Label htmlFor="name">Name</Label>
               <Input
@@ -255,11 +302,17 @@ export function CreateAgentDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={DEFAULT_MODEL}>Harness default</SelectItem>
+                  <SelectItem value={DEFAULT_MODEL}>
+                    {chosen === OWN_LOGIN
+                      ? "Harness default"
+                      : "Provider default"}
+                  </SelectItem>
                   {models.map((m) => (
                     <SelectItem key={m.id} value={m.id}>
                       {m.name}
-                      <span className="text-muted-foreground">{m.id}</span>
+                      {m.name !== m.id && (
+                        <span className="text-muted-foreground">{m.id}</span>
+                      )}
                     </SelectItem>
                   ))}
                 </SelectContent>

@@ -625,6 +625,7 @@ function Header({
         <span className="hidden items-center gap-1.5 text-sm whitespace-nowrap text-muted-foreground lg:flex">
           <HarnessIcon id={agent.harness} className="size-4" />
           {harnessInfo(agent.harness).label}
+          {agent.provider && ` · ${agent.provider}`}
         </span>
       )}
       <span
@@ -666,14 +667,14 @@ function ModelControls({
 
   React.useEffect(() => {
     if (!agent.harness) return
-    listModels(agent.harness)
+    listModels(agent.harness, agent.provider)
       .then(setModels)
       .catch(() => setModels([]))
     // The harness list has the efforts for harnesses that list no models.
     listHarnesses()
       .then((list) => setHarness(list.find((h) => h.id === agent.harness)))
       .catch(() => setHarness(undefined))
-  }, [agent.harness])
+  }, [agent.harness, agent.provider])
 
   const current = agent.model ?? DEFAULT_MODEL
   // Keep the current model in the list even if the host does not list it.
