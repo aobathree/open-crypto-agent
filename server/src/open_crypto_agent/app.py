@@ -19,6 +19,7 @@ from open_crypto_agent.errors import AgentError, NoAgentError, OmnigentUnavailab
 from open_crypto_agent.mcp_tools import build_mcp, mcp_url, tools_version
 from open_crypto_agent.scheduler import Scheduler
 from open_crypto_agent.secrets_store import (
+    InOnePasswordError,
     NoSecretError,
     SecretError,
     SecretStore,
@@ -102,7 +103,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     config: AppConfig = app.state.config
     folder = config.config_dir or config_dir()
     secrets = SecretStore(folder / "secrets.json")
-    bots = Bots(config.workspace, folder / "bots")
+    bots = Bots(config.workspace, folder / "bots", secrets)
     # A new MCP server each time the app starts: its session manager runs
     # only once.
     mcp = build_mcp(lambda: app.state.services.agents)
@@ -176,7 +177,12 @@ async def agent_error(_request: Request, error: AgentError) -> JSONResponse:
 
 
 async def secret_error(_request: Request, error: SecretError) -> JSONResponse:
-    status = 404 if isinstance(error, NoSecretError) else 400
+    if isinstance(error, NoSecretError):
+        status = 404
+    elif isinstance(error, InOnePasswordError):
+        status = 409
+    else:
+        status = 400
     return JSONResponse(status_code=status, content={"detail": str(error)})
 
 

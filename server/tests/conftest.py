@@ -94,6 +94,46 @@ def pitchfork(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]
                     os.killpg(group, signal.SIGKILL)
 
 
+OP_TOKEN = "ops_test-token"  # noqa: S105 - A fake token for the fake op.
+"""The service account token the fake ``op`` takes."""
+
+
+class FakeOp:
+    """The fake ``op`` of the ``op`` fixture."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._monkeypatch = monkeypatch
+        self._items: dict[str, str] = {}
+        monkeypatch.setenv("FAKE_OP_ITEMS", "{}")
+
+    def add(self, reference: str, value: str) -> None:
+        """Keep ``value`` in the fake 1Password, at ``reference``."""
+        self._items[reference] = value
+        self._monkeypatch.setenv("FAKE_OP_ITEMS", json.dumps(self._items))
+
+
+@pytest.fixture
+def op(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeOp:
+    """Put a fake ``op`` first on ``PATH``, and give the runner its token.
+
+    See ``support/fake_op.py``. The runner finds the token in
+    ``OCA_OP_SERVICE_ACCOUNT_TOKEN``, and never looks in the real keychain.
+    """
+    from open_crypto_agent import bot_runner  # noqa: PLC0415
+
+    bin_dir = tmp_path / "op-bin"
+    bin_dir.mkdir()
+    script = Path(__file__).parent / "support" / "fake_op.py"
+    command = bin_dir / "op"
+    command.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+    command.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("FAKE_OP_TOKEN", OP_TOKEN)
+    monkeypatch.setenv(bot_runner.TOKEN_ENV, OP_TOKEN)
+    monkeypatch.setattr(bot_runner, "KEYCHAIN_SERVICE", "open-crypto-agent-test-none")
+    return FakeOp(monkeypatch)
+
+
 @pytest.fixture
 def make_app(
     workspace: Path, config_dir: Path, omnigent: OmnigentEmulator

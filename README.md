@@ -378,6 +378,61 @@ This route works only from this machine, even when the app listens on
 `0.0.0.0`. No other route returns a value. A wallet `address` is public, so
 the app does not hide it in logs or Git.
 
+A bot can also get its secrets as environment variables: name them in
+`"secrets"` when it starts (`PUT /api/bots/{name}`). Each field becomes one
+variable, `<NAME>_<FIELD>` in capitals, so `binance-main` gives
+`BINANCE_MAIN_API_KEY` and `BINANCE_MAIN_API_SECRET`. The bot gets only the
+secrets it names.
+
+#### Keep secrets in 1Password
+
+Instead of a value, you can save a 1Password
+[secret reference](https://www.1password.dev/cli/secret-references),
+like `op://Trading/Binance/api_key`, in each secret field. Then
+`secrets.json` holds only the references, and the app never sees the
+values:
+
+- `GET /api/secrets/{name}/values` refuses with `409`, so agents get
+  neither the values nor the references.
+- A bot that names the secret gets the values. The runner starts it with
+  [`op run`](https://www.1password.dev/cli/reference/commands/run),
+  which puts each value in the place of its reference, and hides the values
+  in the bot output.
+- The agents' check before a push cannot look for these values in the
+  workspace, because the app does not know them. `op run` hides them in
+  bot logs.
+
+Use references for all secret fields of a secret, or for none. A public
+field, like a wallet `address`, may be a plain value. The **Secrets**
+dialog marks such secrets with "1Password".
+
+`op run` signs in with a
+[service account](https://www.1password.dev/service-accounts),
+because a bot runs with nobody there to approve a prompt. It never falls
+back to the 1Password app. Set it up once:
+
+1. Install the [1Password CLI](https://www.1password.dev/cli/get-started)
+   (`brew install 1password-cli`).
+2. Put the trading keys in their own vault. Make a service account that can
+   only read that vault.
+3. Save its token where the bot runner finds it. On macOS, in the
+   keychain (the command asks for the token, so it stays out of your shell
+   history):
+
+   ```sh
+   security add-generic-password -s open-crypto-agent-op-service-account -a "$USER" -w
+   ```
+
+   On other systems, set `OCA_OP_SERVICE_ACCOUNT_TOKEN` in the environment
+   that starts pitchfork. The runner reads this variable first. A bot gets
+   neither it nor `OP_SERVICE_ACCOUNT_TOKEN`.
+
+Agents run as you, without a sandbox, so they could still read the token
+and run `op` themselves. This keeps the values out of the app, its files,
+and its API, but it is not a wall against your agents. The service account
+that reads only the trading vault, and exchange keys that cannot withdraw,
+are what limit the harm.
+
 A **bot** is a program that keeps running, like a trading bot. The app runs
 each bot as the pitchfork daemon `bot-<name>`, through
 `python -m open_crypto_agent.bot_runner`. The runner writes the bot output
@@ -460,12 +515,12 @@ does not show the `[Onboarding]` message.
 | `GET` | `/api/agents/{id}/stream` | Live events (server-sent events) |
 | `POST` | `/api/agents/{id}/interrupt` | Stop the turn that is going on. Returns `204` |
 | `GET` | `/api/secret-kinds` | The kinds of secrets and their fields |
-| `GET` | `/api/secrets` | The secrets: `[{"name": "binance-main", "kind": "exchange", "venue": "binance", "note": "...", "fields": ["api_key", "api_secret"], "updated_at": 1796746784}]`. No values |
-| `PUT` | `/api/secrets/{name}` | Save a secret: `{"kind": "exchange", "venue": "binance", "note": "...", "values": {"api_key": "...", "api_secret": "..."}}`. The name is lowercase letters, digits, and dashes |
+| `GET` | `/api/secrets` | The secrets: `[{"name": "binance-main", "kind": "exchange", "venue": "binance", "note": "...", "fields": ["api_key", "api_secret"], "updated_at": 1796746784, "source": "app"}]`. No values. `source` is `1password` for a secret kept in 1Password |
+| `PUT` | `/api/secrets/{name}` | Save a secret: `{"kind": "exchange", "venue": "binance", "note": "...", "values": {"api_key": "...", "api_secret": "..."}}`. The name is lowercase letters, digits, and dashes. A value may be a 1Password reference (`op://...`) |
 | `DELETE` | `/api/secrets/{name}` | Delete a secret. Returns `204` |
-| `GET` | `/api/secrets/{name}/values` | `{"name": "...", "kind": "...", "venue": "...", "values": {...}}`. Only from this machine, else `403` |
+| `GET` | `/api/secrets/{name}/values` | `{"name": "...", "kind": "...", "venue": "...", "values": {...}}`. Only from this machine, else `403`. `409` for a secret kept in 1Password |
 | `GET` | `/api/bots` | The bots and their status |
-| `PUT` | `/api/bots/{name}` | Start or restart a bot: `{"folder": "strategies/x", "command": ["uv", "run", "bot.py"]}`. Only from this machine |
+| `PUT` | `/api/bots/{name}` | Start or restart a bot: `{"folder": "strategies/x", "command": ["uv", "run", "bot.py"], "secrets": ["binance-main"]}`. `secrets` is optional. Only from this machine |
 | `POST` | `/api/bots/{name}/start` | Start a bot again with its saved folder and command |
 | `POST` | `/api/bots/{name}/stop` | Stop a bot |
 | `DELETE` | `/api/bots/{name}` | Stop a bot and remove it from the list. Returns `204` |

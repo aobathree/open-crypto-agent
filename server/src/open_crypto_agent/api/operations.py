@@ -39,9 +39,12 @@ class SecretOut(BaseModel):
     note: str
     fields: list[str]
     updated_at: int
+    source: str
 
 
 class SecretIn(BaseModel):
+    """A secret to save. A value may be a 1Password reference (``op://...``)."""
+
     kind: str = Field(min_length=1)
     venue: str = Field(default="", max_length=100)
     note: str = Field(default="", max_length=500)
@@ -109,7 +112,8 @@ def delete_secret(name: str, request: Request) -> None:
 def read_secret(name: str, request: Request) -> SecretValuesOut:
     """Return a secret with its values. Only from this machine.
 
-    Agents and bots call this. The web client never does.
+    Agents and bots call this. The web client never does. A secret kept in
+    1Password returns ``409``: only bots get its values (see ``bot_runner.py``).
     """
     return SecretValuesOut(**asdict(_secrets(request).get(name)))
 
@@ -119,11 +123,15 @@ class BotOut(BaseModel):
     folder: str
     command: list[str]
     status: str
+    secrets: list[str]
 
 
 class BotIn(BaseModel):
+    """A bot to start. ``secrets`` are the saved secrets it gets, by name."""
+
     folder: str = Field(min_length=1)
     command: list[str] = Field(min_length=1)
+    secrets: list[str] = Field(default_factory=list, max_length=20)
 
 
 def _bots(request: Request) -> Bots:
@@ -143,7 +151,8 @@ def list_bots(request: Request) -> list[BotOut]:
 @router.put("/api/bots/{name}", dependencies=[Depends(require_local)])
 def start_bot(name: str, body: BotIn, request: Request) -> BotOut:
     """Start a bot, or restart it. Only from this machine."""
-    return _bot_out(_bots(request).start(name, body.folder, body.command))
+    bot = _bots(request).start(name, body.folder, body.command, body.secrets)
+    return _bot_out(bot)
 
 
 @router.post("/api/bots/{name}/start")

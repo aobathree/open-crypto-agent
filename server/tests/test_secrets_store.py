@@ -5,6 +5,9 @@ from typing import TYPE_CHECKING
 import pytest
 from open_crypto_agent.secrets_store import (
     FILE_MODE,
+    SOURCE_1PASSWORD,
+    SOURCE_APP,
+    InOnePasswordError,
     NoSecretError,
     SecretError,
     SecretStore,
@@ -93,3 +96,58 @@ def test_a_hand_edited_date_reads_as_zero(tmp_path: Path) -> None:
     data["a"]["updated_at"] = "yesterday"
     path.write_text(json.dumps(data))
     assert [s.updated_at for s in store.all()] == [0]
+
+
+BINANCE_REFS = {
+    "api_key": "op://Trading/Binance/api_key",
+    "api_secret": "op://Trading/Binance/api_secret",
+}
+
+
+def test_a_secret_kept_in_1password(tmp_path: Path) -> None:
+    store = SecretStore(tmp_path / "secrets.json")
+    store.set("binance-main", "exchange", BINANCE_REFS, venue="binance")
+    store.set("plain", "exchange", BINANCE)
+    assert [(s.name, s.source) for s in store.all()] == [
+        ("binance-main", SOURCE_1PASSWORD),
+        ("plain", SOURCE_APP),
+    ]
+    # The app does not give the values to agents, nor the references.
+    with pytest.raises(InOnePasswordError, match='"secrets": \\["binance-main"\\]'):
+        store.get("binance-main")
+    # References are not values: nothing to hide in logs or Git.
+    assert sorted(store.hidden_values()) == ["k3y", "s3cret"]
+
+
+def test_bot_env(tmp_path: Path) -> None:
+    store = SecretStore(tmp_path / "secrets.json")
+    store.set("binance-main", "exchange", BINANCE_REFS)
+    store.set("plain", "exchange", BINANCE)
+    assert store.bot_env(["binance-main", "plain"]) == {
+        "BINANCE_MAIN_API_KEY": "op://Trading/Binance/api_key",
+        "BINANCE_MAIN_API_SECRET": "op://Trading/Binance/api_secret",
+        "PLAIN_API_KEY": "k3y",
+        "PLAIN_API_SECRET": "s3cret",
+    }
+    assert store.bot_env([]) == {}
+    with pytest.raises(NoSecretError):
+        store.bot_env(["none"])
+    store.check_names(["plain"])
+    with pytest.raises(NoSecretError):
+        store.check_names(["plain", "none"])
+
+
+def test_references_for_all_secret_fields_or_none(tmp_path: Path) -> None:
+    store = SecretStore(tmp_path / "secrets.json")
+    mixed = {"api_key": "op://Trading/Binance/api_key", "api_secret": "s3cret"}
+    with pytest.raises(SecretError, match="all secret fields, or for none"):
+        store.set("b", "exchange", mixed)
+    with pytest.raises(SecretError, match="not a 1Password secret reference"):
+        store.set("b", "exchange", {"api_key": "op://x", "api_secret": "op://y"})
+    # A public field may be a plain value either way.
+    wallet = {"private_key": "op://Trading/Hyperliquid/private_key", "address": "0xpub"}
+    store.set("hl", "wallet", wallet)
+    assert store.all()[0].source == SOURCE_1PASSWORD
+    store.set("hl", "wallet", {"private_key": "0xabc", "address": "op://T/H/address"})
+    assert store.all()[0].source == SOURCE_APP
+    assert store.get("hl").values["private_key"] == "0xabc"

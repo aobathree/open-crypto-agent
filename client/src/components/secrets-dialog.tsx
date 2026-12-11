@@ -155,7 +155,12 @@ function SecretsBody() {
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="truncate font-mono">{secret.name}</span>
                   <span className="truncate text-xs text-muted-foreground">
-                    {[secret.venue, kindLabel(secret.kind), secret.note]
+                    {[
+                      secret.venue,
+                      kindLabel(secret.kind),
+                      secret.source === "1password" && "1Password",
+                      secret.note,
+                    ]
                       .filter(Boolean)
                       .join(" · ")}
                   </span>
@@ -321,6 +326,11 @@ function SecretForm({
             onChange={(e) => changeVenue(e.target.value)}
           />
         </div>
+        <p className="text-xs text-muted-foreground">
+          Or keep the values in 1Password: paste a secret reference, like{" "}
+          <code>op://Trading/Binance/api_key</code>, in each field. Then the app
+          keeps only the references, and only bots get the values.
+        </p>
         {kind.fields.map((field) => (
           <div key={field.name} className="flex flex-col gap-2">
             <Label htmlFor={`secret-${field.name}`}>
@@ -332,7 +342,11 @@ function SecretForm({
               // A text field drawn with dots, not type="password", so the
               // browser does not offer to save or generate a password.
               type="text"
-              className={cn(field.secret && "[-webkit-text-security:disc]")}
+              className={cn(
+                field.secret &&
+                  !(values[field.name] ?? "").startsWith("op://") &&
+                  "[-webkit-text-security:disc]"
+              )}
               autoComplete="off"
               autoCorrect="off"
               autoCapitalize="off"

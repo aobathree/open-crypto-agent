@@ -21,19 +21,18 @@ The person saves secrets in the app. Each secret has a short name, like
 | `wallet` | `private_key`, and maybe `address` | DEXs and DeFi, like Hyperliquid |
 
 ```sh
-curl -s http://127.0.0.1:8000/api/secrets                     # names, kinds, venues, fields. No values
-curl -s http://127.0.0.1:8000/api/secrets/binance-main/values # {"name", "kind", "venue", "values": {...}}
+curl -s http://127.0.0.1:8000/api/secrets  # names, kinds, venues, fields. No values
+curl -s http://127.0.0.1:8000/api/secrets/binance-main/values  # {"name", "kind", "venue", "values": {...}}
 ```
 
-With [CCXT](https://github.com/ccxt/ccxt), `api_key` is `apiKey`,
-`api_secret` is `secret`, and `passphrase` is `password`.
+With CCXT, `api_key` is `apiKey`, `api_secret` is `secret`, and
+`passphrase` is `password`.
 
-- Refer to a secret by its name in code, config, and notes. Read the
-  values only when you need them, and only from the API.
+- Refer to a secret by its name. A bot gets it in `"secrets"`, each field
+  as an env var like `BINANCE_MAIN_API_KEY`. Else read it from the API,
+  only when needed. A 1Password secret (`/values` gives `409`) is for bots.
 - Never write a secret value in the workspace, in Git, in a log, or in
   the chat. A wallet `address` is public, so you can write it.
-- A bot reads its secrets from the API when it starts. It does not keep
-  them in files.
 - If a secret you need does not exist, ask the person to add it in the
   app. Say which venue and kind it needs, and which name to use.
 - To deploy to a cloud, copy the values from the API into that cloud's
@@ -53,12 +52,12 @@ replaced with `***`.
 # Start a bot, or restart it with a new command. The folder is in the workspace.
 curl -s -X PUT http://127.0.0.1:8000/api/bots/funding-rate-carry \
   -H 'Content-Type: application/json' \
-  -d '{"folder": "strategies/funding-rate-carry", "command": ["uv", "run", "bot.py"]}'
+  -d '{"folder": "strategies/funding-rate-carry", "command": ["uv", "run", "bot.py"], "secrets": ["binance-main"]}'
 
-curl -s http://127.0.0.1:8000/api/bots                                  # all bots and status
+curl -s http://127.0.0.1:8000/api/bots  # all bots and status
 curl -s 'http://127.0.0.1:8000/api/bots/funding-rate-carry/logs?lines=200'
 curl -s -X POST http://127.0.0.1:8000/api/bots/funding-rate-carry/stop
-curl -s -X DELETE http://127.0.0.1:8000/api/bots/funding-rate-carry    # stop and remove
+curl -s -X DELETE http://127.0.0.1:8000/api/bots/funding-rate-carry  # stop and remove
 ```
 
 Use the strategy name as the bot name. Write in `NOTES.md` how the bot is

@@ -159,6 +159,8 @@ function BotsBody({ onChange }: { onChange?: (bots: Bot[]) => void }) {
                 title={`${bot.folder}: ${bot.command.join(" ")}`}
               >
                 {bot.folder} · {bot.command.join(" ")}
+                {bot.secrets.length > 0 &&
+                  ` · secrets: ${bot.secrets.join(", ")}`}
               </span>
             </div>
             {busy === bot.name ? (

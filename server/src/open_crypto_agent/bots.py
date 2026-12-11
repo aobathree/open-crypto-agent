@@ -4,6 +4,9 @@ An agent's session ends, but a bot must keep running. So agents ask the app
 to start and stop bots. The app runs each bot as a pitchfork daemon named
 ``bot-<name>``, through :mod:`open_crypto_agent.bot_runner`, which keeps a
 log with secret values hidden.
+
+A bot can name the saved secrets it uses. The runner gives it those, and
+only those, as environment variables.
 """
 
 import json
@@ -19,6 +22,8 @@ from open_crypto_agent.settings import REPO_ROOT
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+    from open_crypto_agent.secrets_store import SecretStore
 
 DAEMON_PREFIX = "bot-"
 
@@ -36,12 +41,16 @@ class NoBotError(BotError):
 
 @dataclass(frozen=True)
 class BotInfo:
-    """A bot and its pitchfork status, like ``running`` or ``stopped``."""
+    """A bot and its pitchfork status, like ``running`` or ``stopped``.
+
+    ``secrets`` are the names of the saved secrets it gets.
+    """
 
     name: str
     folder: str
     command: list[str]
     status: str
+    secrets: list[str]
 
 
 def _pitchfork() -> str:
@@ -55,13 +64,17 @@ def _pitchfork() -> str:
 class Bots:
     """The bots of one workspace.
 
-    ``state_dir`` holds ``bots.json`` (each bot's folder and command) and
-    the logs, in ``logs/<name>.log``.
+    ``state_dir`` holds ``bots.json`` (each bot's folder, command, and
+    secrets) and the logs, in ``logs/<name>.log``. With ``secrets``, a bot
+    can only name secrets that exist.
     """
 
-    def __init__(self, workspace: Path, state_dir: Path) -> None:
+    def __init__(
+        self, workspace: Path, state_dir: Path, secrets: SecretStore | None = None
+    ) -> None:
         self.workspace = workspace
         self.state_dir = state_dir
+        self.secrets = secrets
 
     @property
     def _registry(self) -> Path:
@@ -102,11 +115,13 @@ class Bots:
 
     def _info(self, name: str, entry: dict[str, object]) -> BotInfo:
         command = entry.get("command")
+        secrets = entry.get("secrets")
         return BotInfo(
             name=name,
             folder=str(entry.get("folder", "")),
             command=[str(c) for c in command] if isinstance(command, list) else [],
             status=self._status(name),
+            secrets=[str(s) for s in secrets] if isinstance(secrets, list) else [],
         )
 
     def all(self) -> list[BotInfo]:
@@ -129,10 +144,17 @@ class Bots:
             raise BotError(msg)
         return path
 
-    def start(self, name: str, folder: str, command: list[str]) -> BotInfo:
-        """Start a bot, or restart it with a new folder and command.
+    def start(
+        self,
+        name: str,
+        folder: str,
+        command: list[str],
+        secrets: list[str] | None = None,
+    ) -> BotInfo:
+        """Start a bot, or restart it with a new folder, command, and secrets.
 
         ``folder`` is relative to the workspace, like ``strategies/carry``.
+        ``secrets`` are the names of the saved secrets the bot gets.
         """
         if not NAME_PATTERN.fullmatch(name):
             msg = f"bad bot name {name!r}: use lowercase letters, digits, and dashes"
@@ -141,9 +163,15 @@ class Bots:
             msg = "the bot command is empty"
             raise BotError(msg)
         path = self._folder(folder)
+        secrets = list(dict.fromkeys(secrets or []))
+        if self.secrets is not None:
+            self.secrets.check_names(secrets)
         bots = self._load()
         bots[name] = {"folder": folder, "command": command}
+        if secrets:
+            bots[name]["secrets"] = secrets
         self._save(bots)
+        secret_args = [arg for s in secrets for arg in ("--secret", s)]
         result = self._run(
             "run",
             DAEMON_PREFIX + name,
@@ -156,6 +184,7 @@ class Bots:
             str(self.log_path(name)),
             "--cwd",
             str(path),
+            *secret_args,
             "--",
             *command,
         )
@@ -165,12 +194,12 @@ class Bots:
         return self.get(name)
 
     def restart(self, name: str) -> BotInfo:
-        """Start a bot again with its saved folder and command."""
+        """Start a bot again with its saved folder, command, and secrets."""
         info = self.get(name)
         if not info.command:
             msg = f"the bot {name!r} has no saved command"
             raise BotError(msg)
-        return self.start(name, info.folder, info.command)
+        return self.start(name, info.folder, info.command, info.secrets)
 
     def stop(self, name: str) -> BotInfo:
         """Stop a bot. It stays in the list, so you can start it again."""
