@@ -28,6 +28,7 @@ from open_crypto_agent.onboarding import (
     needs_onboarding,
     onboarding_message,
 )
+from open_crypto_agent.providers import list_providers
 from open_crypto_agent.schedules import MAX_EVERY, MIN_EVERY, resolve_schedule
 
 if TYPE_CHECKING:
@@ -41,6 +42,15 @@ class HarnessOut(BaseModel):
     status: str
     label: str | None = None
     efforts: list[str]
+    family: str | None = None
+    """The API family of the providers it can use, like ``anthropic``."""
+
+
+class ProviderOut(BaseModel):
+    id: str
+    kind: str
+    families: dict[str, list[str]]
+    """Each API family it serves (``anthropic``, ``openai``), with its models."""
 
 
 class ModelOut(BaseModel):
@@ -80,6 +90,8 @@ class AgentOut(BaseModel):
     schedule: ScheduleOut
     usage: UsageOut | None = None
     """Only for one agent, not in the list."""
+    provider: str | None = None
+    """The Omnigent provider. ``null`` when the harness uses its own login."""
 
 
 def _agent_out(info: AgentInfo) -> AgentOut:
@@ -98,6 +110,9 @@ class CreateIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     schedule: ScheduleIn | None = None
     """Leave it out for the default of the role."""
+    provider: str | None = Field(default=None, max_length=64)
+    """An Omnigent provider (see ``GET /api/providers``). Leave it out for the
+    harness's own login."""
     language: str | None = Field(default=None, max_length=35)
     """The person's language, like ``ja`` or ``en-US`` (``navigator.language``).
 
@@ -151,10 +166,33 @@ async def list_harnesses(request: Request) -> list[HarnessOut]:
     return [HarnessOut(**asdict(h)) for h in await _service(request).harnesses()]
 
 
+@router.get("/api/providers")
+def get_providers() -> list[ProviderOut]:
+    """List the Omnigent providers an agent can get its model from.
+
+    They come from the ``providers:`` block of ``~/.omnigent/config.yaml``.
+    The harness's own login is not in the list.
+    """
+    return [
+        ProviderOut(
+            id=p.id,
+            kind=p.kind,
+            families={f: list(models) for f, models in p.families.items()},
+        )
+        for p in list_providers()
+    ]
+
+
 @router.get("/api/harnesses/{harness}/models")
-async def list_models(harness: str, request: Request) -> list[ModelOut]:
-    """List the models for a harness. Empty if the harness cannot list them."""
-    return [ModelOut(**asdict(m)) for m in await _service(request).models(harness)]
+async def list_models(
+    harness: str, request: Request, provider: str | None = None
+) -> list[ModelOut]:
+    """List the models for a harness. Empty if the harness cannot list them.
+
+    With ``provider``, list the models of that Omnigent provider.
+    """
+    models = await _service(request).models(harness, provider)
+    return [ModelOut(**asdict(m)) for m in models]
 
 
 @router.get("/api/agents")
@@ -185,7 +223,13 @@ async def create_agent(body: CreateIn, request: Request) -> AgentOut:
         )
     service = _service(request)
     info = await service.create(
-        body.role, body.harness, body.model, body.name, body.effort, schedule=schedule
+        body.role,
+        body.harness,
+        body.model,
+        body.name,
+        body.effort,
+        schedule=schedule,
+        provider=body.provider or None,
     )
     config = services(request).config
     if info.role == "coordinator" and needs_onboarding(config.workspace):

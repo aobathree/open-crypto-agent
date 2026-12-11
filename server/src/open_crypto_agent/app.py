@@ -7,18 +7,22 @@ from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import httpx
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from omnigent_client import OmnigentClient
 
 from open_crypto_agent.agents import Agents, Transports
 from open_crypto_agent.api import agents as agent_routes
+from open_crypto_agent.api import llm as llm_routes
 from open_crypto_agent.api import operations as operation_routes
 from open_crypto_agent.bots import BotError, Bots, NoBotError
 from open_crypto_agent.errors import AgentError, NoAgentError, OmnigentUnavailableError
+from open_crypto_agent.llm_gateways import TIMEOUT as LLM_TIMEOUT
 from open_crypto_agent.mcp_tools import build_mcp, mcp_url, tools_version
 from open_crypto_agent.scheduler import Scheduler
 from open_crypto_agent.secrets_store import (
+    AppOnlySecretError,
     InOnePasswordError,
     NoSecretError,
     SecretError,
@@ -47,7 +51,8 @@ class AppConfig:
     means :func:`~open_crypto_agent.settings.config_dir`. ``client_dist`` is
     the built web client; ``None`` serves only the API. ``omnigent`` lets
     tests send the Omnigent requests somewhere else, and ``clock`` lets them
-    move the time of the scheduled runs.
+    move the time of the scheduled runs. ``llm`` lets them send the requests
+    for LLM gateways (see ``llm_gateways.py``) somewhere else.
     """
 
     workspace: Path
@@ -58,6 +63,7 @@ class AppConfig:
     client_dist: Path | None = None
     omnigent: Transports | None = None
     clock: Callable[[], float] = time.time
+    llm: httpx.AsyncBaseTransport | None = None
 
 
 @dataclass
@@ -70,6 +76,8 @@ class Services:
     bots: Bots
     scheduler: Scheduler
     mcp_app: ASGIApp
+    llm_client: httpx.AsyncClient
+    """For the LLM gateways (see ``llm_gateways.py``)."""
 
 
 def create_app(config: AppConfig) -> FastAPI:
@@ -83,6 +91,7 @@ def create_app(config: AppConfig) -> FastAPI:
     app.exception_handler(BotError)(bot_error)
     app.include_router(agent_routes.router)
     app.include_router(operation_routes.router)
+    app.include_router(llm_routes.router)
     # Keep this after all API routes.
     app.include_router(fallback)
     if config.client_dist is not None:
@@ -108,9 +117,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     # only once.
     mcp = build_mcp(lambda: app.state.services.agents)
     transports = config.omnigent or Transports()
-    async with OmnigentClient(
-        base_url=config.omnigent_url, transport=transports.client
-    ) as client:
+    async with (
+        OmnigentClient(
+            base_url=config.omnigent_url, transport=transports.client
+        ) as client,
+        httpx.AsyncClient(transport=config.llm, timeout=LLM_TIMEOUT) as llm_client,
+    ):
         agents = Agents(
             client,
             base_url=config.omnigent_url,
@@ -129,6 +141,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
                 lambda: agents, clock=config.clock, agents_dir=config.agents_dir
             ),
             mcp_app=mcp.streamable_http_app(),
+            llm_client=llm_client,
         )
         app.state.services = state
         tasks = [
@@ -179,7 +192,7 @@ async def agent_error(_request: Request, error: AgentError) -> JSONResponse:
 async def secret_error(_request: Request, error: SecretError) -> JSONResponse:
     if isinstance(error, NoSecretError):
         status = 404
-    elif isinstance(error, InOnePasswordError):
+    elif isinstance(error, (InOnePasswordError, AppOnlySecretError)):
         status = 409
     else:
         status = 400

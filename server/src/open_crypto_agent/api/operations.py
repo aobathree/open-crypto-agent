@@ -40,6 +40,9 @@ class SecretOut(BaseModel):
     fields: list[str]
     updated_at: int
     source: str
+    readable: bool
+    """``False`` when agents cannot read the values: a secret kept in
+    1Password, or an LLM gateway key."""
 
 
 class SecretIn(BaseModel):
@@ -68,6 +71,8 @@ class KindOut(BaseModel):
     id: str
     label: str
     fields: list[KindFieldOut]
+    app_only: bool
+    """``True`` for an LLM gateway, which only the app uses."""
 
 
 def _secrets(request: Request) -> SecretStore:
@@ -82,6 +87,7 @@ def list_secret_kinds() -> list[KindOut]:
             id=k.id,
             label=k.label,
             fields=[KindFieldOut(**asdict(f)) for f in k.fields],
+            app_only=k.app_only,
         )
         for k in KINDS.values()
     ]
@@ -114,6 +120,7 @@ def read_secret(name: str, request: Request) -> SecretValuesOut:
 
     Agents and bots call this. The web client never does. A secret kept in
     1Password returns ``409``: only bots get its values (see ``bot_runner.py``).
+    So does an LLM gateway key: only the app uses it (see ``llm_gateways.py``).
     """
     return SecretValuesOut(**asdict(_secrets(request).get(name)))
 

@@ -86,6 +86,7 @@ def test_create_a_worker(client: TestClient, omnigent: OmnigentEmulator) -> None
         "created_at": worker["created_at"],
         "schedule": {"enabled": True, "every_minutes": 30},
         "usage": {"context_tokens": None, "context_window": None, "cost_usd": None},
+        "provider": None,
     }
     [files] = omnigent.installed
     config = files["config.yaml"]

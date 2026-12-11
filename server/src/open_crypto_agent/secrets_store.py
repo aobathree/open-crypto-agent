@@ -12,6 +12,14 @@ Each secret has a **kind**, which says which fields it has:
   ``passphrase``. Exchanges like OKX, Bitget, and KuCoin.
 - ``wallet``: ``private_key``, and maybe ``address``. A wallet for DEXs and
   DeFi, like Hyperliquid.
+- ``ollama-cloud``: ``api_key``. An Ollama Cloud key, for agents that run on
+  Ollama Cloud models.
+- ``cloudflare-ai-gateway``: ``account_id``, ``gateway_id``, and
+  ``api_token``. A Cloudflare AI Gateway, for agents that run through it.
+
+The last two are **LLM gateway** secrets. Only the app uses them: it passes
+the agents' model requests on and adds the key (see ``llm_gateways.py``).
+:meth:`SecretStore.get` refuses them, so agents and bots never get them.
 
 This is not strong security. The file is only readable by its owner (mode
 ``0600``), and that is all. It fits an app that runs on your own machine or
@@ -69,19 +77,34 @@ class Field:
     """A field of a secret kind.
 
     ``secret`` is ``False`` for a public value, like a wallet address. The
-    app does not hide public values in logs or Git.
+    app does not hide public values in logs or Git. ``pattern``, if set,
+    is a regular expression the whole value must match.
     """
 
     name: str
     required: bool = True
     secret: bool = True
+    pattern: str | None = None
 
 
 @dataclass(frozen=True)
 class Kind:
+    """A kind of secret.
+
+    ``app_only`` is ``True`` for an LLM gateway: only the app uses its
+    values (see ``llm_gateways.py``). Agents and bots cannot read them.
+    """
+
     id: str
     label: str
     fields: tuple[Field, ...]
+    app_only: bool = False
+
+
+OLLAMA_CLOUD = "ollama-cloud"
+URL_PART = r"[A-Za-z0-9_-]{1,64}"
+"""An ID that goes into a URL, like a Cloudflare account ID."""
+CLOUDFLARE_AI_GATEWAY = "cloudflare-ai-gateway"
 
 
 KINDS: dict[str, Kind] = {
@@ -104,6 +127,22 @@ KINDS: dict[str, Kind] = {
                 Field("private_key"),
                 Field("address", required=False, secret=False),
             ),
+        ),
+        Kind(
+            OLLAMA_CLOUD,
+            "LLM: Ollama Cloud API key",
+            (Field("api_key"),),
+            app_only=True,
+        ),
+        Kind(
+            CLOUDFLARE_AI_GATEWAY,
+            "LLM: Cloudflare AI Gateway",
+            (
+                Field("account_id", secret=False, pattern=URL_PART),
+                Field("gateway_id", secret=False, pattern=URL_PART),
+                Field("api_token"),
+            ),
+            app_only=True,
         ),
     )
 }
@@ -132,11 +171,30 @@ class InOnePasswordError(SecretError):
         )
 
 
+class AppOnlySecretError(SecretError):
+    """The secret is an LLM gateway key, which only the app uses."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(
+            f"{name!r} is an LLM gateway key. Only the app uses it, to pass "
+            "model requests on. Agents and bots cannot read it."
+        )
+
+
+class NotGatewayError(SecretError):
+    """The secret is not an LLM gateway."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"{name!r} is not an LLM gateway secret")
+
+
 @dataclass(frozen=True)
 class SecretInfo:
     """A secret without its values. ``fields`` are the fields it has.
 
     ``source`` is :data:`SOURCE_APP` or :data:`SOURCE_1PASSWORD`.
+    ``readable`` is ``False`` when agents cannot read the values: a secret
+    kept in 1Password, or an LLM gateway, which only the app uses.
     """
 
     name: str
@@ -146,6 +204,7 @@ class SecretInfo:
     fields: list[str]
     updated_at: int
     source: str
+    readable: bool = True
 
 
 @dataclass(frozen=True)
@@ -175,6 +234,11 @@ class _Secret:
             return SOURCE_1PASSWORD
         return SOURCE_APP
 
+    @property
+    def app_only(self) -> bool:
+        kind = KINDS.get(self.kind)
+        return kind is not None and kind.app_only
+
     def info(self, name: str) -> SecretInfo:
         return SecretInfo(
             name=name,
@@ -184,6 +248,7 @@ class _Secret:
             fields=list(self.values),
             updated_at=self.updated_at,
             source=self.source,
+            readable=not self.app_only and self.source == SOURCE_APP,
         )
 
 
@@ -211,6 +276,11 @@ def check_values(kind_id: str, values: dict[str, str]) -> dict[str, str]:
         msg = f"{kind_id} needs {', '.join(missing)}"
         raise SecretError(msg)
     _check_refs(kind, cleaned)
+    for f in kind.fields:
+        value = cleaned.get(f.name)
+        if f.pattern and value is not None and not re.fullmatch(f.pattern, value):
+            msg = f"bad {f.name}: use letters, digits, dashes, and underscores"
+            raise SecretError(msg)
     return {f.name: cleaned[f.name] for f in kind.fields if f.name in cleaned}
 
 
@@ -302,15 +372,32 @@ class SecretStore:
         return [s.info(name) for name, s in sorted(self._load().items())]
 
     def get(self, name: str) -> SecretValues:
-        """Return a secret with its values.
+        """Return a secret with its values, for agents and bots.
 
-        Raise :class:`InOnePasswordError` for a secret kept in 1Password.
+        Raise :class:`AppOnlySecretError` for an LLM gateway, and
+        :class:`InOnePasswordError` for a secret kept in 1Password.
         """
         secret = self._load().get(name)
         if secret is None:
             raise NoSecretError(name)
+        if secret.app_only:
+            raise AppOnlySecretError(name)
         if secret.source == SOURCE_1PASSWORD:
             raise InOnePasswordError(name)
+        return SecretValues(
+            name=name, kind=secret.kind, venue=secret.venue, values=dict(secret.values)
+        )
+
+    def gateway(self, name: str) -> SecretValues:
+        """Return an LLM gateway secret with its values, for the app itself.
+
+        Raise :class:`NotGatewayError` for any other secret.
+        """
+        secret = self._load().get(name)
+        if secret is None:
+            raise NoSecretError(name)
+        if not secret.app_only:
+            raise NotGatewayError(name)
         return SecretValues(
             name=name, kind=secret.kind, venue=secret.venue, values=dict(secret.values)
         )
